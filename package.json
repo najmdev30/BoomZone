@@ -1,0 +1,16 @@
+{
+  "name": "boom-arena-server",
+  "version": "1.0.0",
+  "description": "Boom Arena authoritative multiplayer server (Prompt 05). Node.js + WebSocket. Deployable on Faable, Fly.io, Railway, Render or any persistent Node host. Uses Neon PostgreSQL when DATABASE_URL is set, otherwise a local JSON store for development/testing.",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.17.0",
+    "pg": "^8.12.0"
+  }
+}

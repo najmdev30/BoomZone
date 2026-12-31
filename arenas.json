@@ -1,0 +1,195 @@
+{
+ "arenas": [
+  {
+   "id": "classic_isle",
+   "name": "Classic Isle",
+   "theme": "classic",
+   "difficulty": 1,
+   "description": "The original checkerboard arena. Crates everywhere \u2014 learn the ropes here.",
+   "generator": "classic",
+   "cols": 13,
+   "rows": 11,
+   "density": 0.65,
+   "markers": {
+    "player_spawns": [
+     [
+      1,
+      1
+     ],
+     [
+      11,
+      1
+     ],
+     [
+      1,
+      9
+     ],
+     [
+      11,
+      9
+     ]
+    ],
+    "enemy_spawns": [
+     [
+      11,
+      9
+     ],
+     [
+      11,
+      1
+     ],
+     [
+      1,
+      9
+     ],
+     [
+      9,
+      9
+     ]
+    ],
+    "team_a_spawns": [
+     [
+      1,
+      1
+     ],
+     [
+      1,
+      9
+     ]
+    ],
+    "team_b_spawns": [
+     [
+      11,
+      1
+     ],
+     [
+      11,
+      9
+     ]
+    ],
+    "flag_a": [
+     1,
+     5
+    ],
+    "flag_b": [
+     11,
+     5
+    ],
+    "control_points": [
+     [
+      6,
+      3
+     ],
+     [
+      6,
+      7
+     ],
+     [
+      5,
+      5
+     ]
+    ]
+   }
+  },
+  {
+   "id": "desert_oasis",
+   "name": "Desert Oasis",
+   "theme": "desert",
+   "difficulty": 2,
+   "description": "Sun-baked dunes and rocky outcrops around a contested oasis cross. Long sightlines east-west.",
+   "map": [
+    "###############",
+    "#S....X.X....s#",
+    "#.PP..XEX..PP.#",
+    "#..X...1...X..#",
+    "#X..P..X..P..X#",
+    "#F....X2X....f#",
+    "#..X..P.P..X..#",
+    "#....X...X....#",
+    "#.PP.X.3.X.PP.#",
+    "#A.s....X...sB#",
+    "###############"
+   ]
+  },
+  {
+   "id": "ice_gauntlet",
+   "name": "Ice Gauntlet",
+   "theme": "ice",
+   "difficulty": 3,
+   "description": "Frozen corridors and slick symmetry. Watch the three lanes \u2014 someone is always coming.",
+   "map": [
+    "#############",
+    "#S...X.X...s#",
+    "#.P.X...X.P.#",
+    "#..X..1..X..#",
+    "#X.P..E..P.X#",
+    "#F...2.3...f#",
+    "#..X..X..X..#",
+    "#X.P..X..P.X#",
+    "#..X.....X..#",
+    "#A.s..X.X.sB#",
+    "#############"
+   ]
+  },
+  {
+   "id": "lava_forge",
+   "name": "Lava Forge",
+   "theme": "lava",
+   "difficulty": 4,
+   "description": "A burning forge ring around a molten heart. Tight corners, hot tempers.",
+   "map": [
+    "#############",
+    "#S..X...X..s#",
+    "#.P.X.E.X.P.#",
+    "#..X..P..X..#",
+    "#X..P...P..X#",
+    "#F..2.P.3..f#",
+    "#X..P...P..X#",
+    "#..X..P..X..#",
+    "#.P.X.1.X.P.#",
+    "#A.s..X.X.sB#",
+    "#############"
+   ]
+  },
+  {
+   "id": "industrial_yard",
+   "name": "Industrial Yard",
+   "theme": "industrial",
+   "difficulty": 3,
+   "description": "Machine blocks and factory lanes. Crates stack dense near the centre \u2014 clear them or get trapped.",
+   "map": [
+    "###############",
+    "#S...XX.XX...s#",
+    "#.PP.X...X.PP.#",
+    "#..X...1...X..#",
+    "#X..PP...PP..X#",
+    "#F...X.2.X...f#",
+    "#X..PP.E.PP..X#",
+    "#..X...X...X..#",
+    "#.PP.X.3.X.PP.#",
+    "#A.s....X...sB#",
+    "###############"
+   ]
+  },
+  {
+   "id": "dark_sanctum",
+   "name": "Dark Sanctum",
+   "theme": "dark",
+   "difficulty": 5,
+   "description": "A maze-like sanctum of shadow. The throne room awaits the bold\u2026 and the final boss.",
+   "map": [
+    "#############",
+    "#S..XX.XX..s#",
+    "#.P#.....#P.#",
+    "#..X..E..X..#",
+    "#X.#..1..#.X#",
+    "#F..P...P..f#",
+    "#X.#..2..#.X#",
+    "#..X..P..X..#",
+    "#.P#..3..#P.#",
+    "#A.s..X.X.sB#",
+    "#############"
+   ]
+  }
+ ]
+}

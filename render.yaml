@@ -1,0 +1,17 @@
+# Optional Render blueprint for the Boom Arena authoritative server.
+# Alternative to Faable (see README.md). Render free web services
+# sleep after inactivity too — the first connection after idle pays
+# a cold start. Set DATABASE_URL (Neon pooled string) in the
+# dashboard; never commit the real value here.
+services:
+  - type: web
+    name: boom-arena-server
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false        # set in dashboard (secret)
+      - key: QUICK_GRACE_MS
+        value: "12000"
