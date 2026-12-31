@@ -71,6 +71,20 @@ async function main() {
 
   const hub = new Hub({ store, arenas, auth: authService });
 
+  // Default competitive season (Prompt 09): created once on a fresh DB.
+  try {
+    const existingSeasons = await store.listSeasons();
+    if (!existingSeasons.length) {
+      await store.createSeason({
+        id: crypto.randomBytes(8).toString("hex"), name: "Season 1", status: "active",
+        started_at: new Date().toISOString(), ended_at: null, created_by: "system",
+      });
+      console.log("[seasons] Season 1 created (default active season)");
+    }
+  } catch (e) {
+    console.error("[seasons] bootstrap failed:", e.message);
+  }
+
   // ---- HTTP ----------------------------------------------------------
   const startedAt = Date.now();
   const httpServer = http.createServer(async (req, res) => {

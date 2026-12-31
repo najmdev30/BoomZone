@@ -12,8 +12,9 @@ or a local JSON file store for development only.
 > credentials were available in the build environment. The steps
 > below deploy it for real; until you run them, the Android app's
 > online mode points at a server you must control (the lobby has a
-> "Server URL" field, saved on-device; default is a localhost dev
-> address).
+> "Server URL" field, saved on-device; default is the
+> author's Faable deployment (`wss://boomzone-c89cq.faable.link/ws`
+> as of this build; change it in the lobby field anytime)).
 
 ---
 

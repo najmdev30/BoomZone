@@ -29,7 +29,7 @@ const RESPAWN_S = 2.0;
 const INVULN_S = 2.0;
 const SEAT_GRACE_S = 45;
 const PLAYER_COLORS = ["#4da3ff", "#ff5a4d", "#52d273", "#c084fc"];
-const POWERUP_KINDS = ["bomb_up", "range_up", "speed_up", "shield", "super_bomb"];
+const POWERUP_KINDS = ["bomb_up", "range_up", "speed_up", "shield", "super_bomb", "sticky_bomb", "chain_bomb", "remote_bomb"];
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -51,6 +51,7 @@ const cellCenter = (x, y) => ({ x: x * TILE + TILE / 2, y: y * TILE + TILE / 2 }
 function buildLayout(def, seed) {
   const solids = new Set();
   const destructibles = new Set();
+  const vents = []; // {x, y, kind: 'vent'|'flare'} timed hazards
   let cols = 0, rows = 0;
   let playerSpawns = [];
   if (def.map) {
@@ -64,6 +65,8 @@ function buildLayout(def, seed) {
         else if (ch === "X") destructibles.add(key(x, y));
         else if (ch === "S") playerSpawns.push([x, y]);
         else if (ch === "s") extraSpawns.push([x, y]);
+        else if (ch === "V") vents.push({ x, y, kind: "vent" });
+        else if (ch === "!") vents.push({ x, y, kind: "flare" });
       }
     });
     playerSpawns = playerSpawns.concat(extraSpawns);
@@ -95,8 +98,11 @@ function buildLayout(def, seed) {
       if (def.markers.flag_b) destructibles.delete(key(def.markers.flag_b[0], def.markers.flag_b[1]));
     }
   }
+  if (Array.isArray(def.vents)) {
+    for (const v of def.vents) vents.push({ x: v[0], y: v[1], kind: v[2] || "vent" });
+  }
   if (playerSpawns.length === 0) playerSpawns = [[1, 1]];
-  return { cols, rows, solids, destructibles, playerSpawns };
+  return { cols, rows, solids, destructibles, playerSpawns, vents };
 }
 
 class Match {
@@ -108,6 +114,8 @@ class Match {
     this.seed = seed;
     this.rng = mulberry32(seed ^ 0x9e3779b9);
     this.layout = buildLayout(arenaDef, seed);
+    this.slide = Number(arenaDef.slide) || 0;
+    this.vents = this.layout.vents || [];
     this.onEnd = onEnd;
     this.time = 0;
     this.tickCount = 0;
@@ -128,13 +136,24 @@ class Match {
       const c = cellCenter(spawn[0], spawn[1]);
       this.players.set(p.userId, {
         id: p.userId, name: p.name, slot: i, color: PLAYER_COLORS[i % PLAYER_COLORS.length],
+        character: p.character || "rex", country: p.country || "", rating: p.rating || 1000,
         conn: p.conn, connected: true, disconnectAt: 0, gone: false,
         x: c.x, y: c.y, inputX: 0, inputY: 0, dirX: 0, dirY: 1,
         alive: true, score: 0, deaths: 0,
-        capacityBonus: 0, rangeBonus: 0, speedBonus: 0, shield: 0, super: 0,
+        capacityBonus: 0, rangeBonus: 0, speedBonus: 0, shield: 0, super: 0, bombType: "standard", vx: 0, vy: 0,
         activeBombs: new Set(), spawnIdx: i, respawnAt: 0, invulnUntil: 0,
       });
     });
+    this.spectators = new Map(); // conn -> userId (Prompt 08)
+    this.pendingBooms = [];      // delayed chain secondaries
+    this.replay = {
+      v: 1, mode: this.mode, arena_id: this.arenaId, seed: this.seed,
+      players: [...this.players.values()].sort((a, b) => a.slot - b.slot).map((p) => ({
+        id: p.id, name: p.name, character: p.character, country: p.country, color: p.color, slot: p.slot,
+      })),
+      layout: this.layoutForClient(),
+      events: [], snaps: [],
+    };
   }
 
   // ---------------------------------------------------------- transport
@@ -147,9 +166,33 @@ class Match {
 
   broadcast(obj) {
     for (const p of this.players.values()) this._send(p, obj);
+    for (const conn of this.spectators.keys()) {
+      if (conn && conn.readyState === 1) {
+        try { conn.send(JSON.stringify(obj)); } catch (_e) { /* drop */ }
+      }
+    }
+  }
+
+  addSpectator(conn, userId) {
+    if (!conn) return false;
+    this.spectators.set(conn, userId);
+    return true;
+  }
+
+  removeSpectator(conn) {
+    this.spectators.delete(conn);
+  }
+
+  spectatorCount() {
+    return this.spectators.size;
   }
 
   event(name, data) {
+    if (this.replay && this.replay.events.length < 6000) {
+      try {
+        this.replay.events.push({ tick: this.tickCount, time: +this.time.toFixed(2), event: name, ...JSON.parse(JSON.stringify(data || {})) });
+      } catch (_e) { /* non-serializable payload: skip recording */ }
+    }
     this.broadcast({ t: "event", event: name, ...data });
   }
 
@@ -169,12 +212,15 @@ class Match {
       solids: [...this.layout.solids].map(parseKey),
       destructibles: [...this.layout.destructibles].map(parseKey),
       spawns: this.layout.playerSpawns,
+      vents: (this.layout.vents || []).map((v) => ({ x: v.x, y: v.y, kind: v.kind })),
+      slide: this.slide || 0,
     };
   }
 
   playerList() {
     return [...this.players.values()].sort((a, b) => a.slot - b.slot).map((p) => ({
       id: p.id, name: p.name, slot: p.slot, color: p.color,
+      character: p.character, country: p.country, rating: p.rating,
     }));
   }
 
@@ -229,21 +275,37 @@ class Match {
     const ck = key(cx, cy);
     if (this.layout.solids.has(ck) || this.layout.destructibles.has(ck)) return;
     if (this.bombsByCell.has(ck)) return;
-    const isSuper = p.super > 0;
-    const range = 2 + p.rangeBonus + (isSuper ? 2 : 0);
-    if (isSuper) p.super = 0;
+    let kind = "standard";
+    let fuse = BOMB_FUSE_S;
+    let range = 2 + p.rangeBonus;
+    if (p.super > 0) {
+      kind = "super"; range += 2; p.super = 0;
+    } else if (p.bombType && p.bombType !== "standard") {
+      kind = p.bombType;
+      p.bombType = "standard";
+      if (kind === "sticky") { fuse = 3.0; range += 1; }
+      else if (kind === "remote") { fuse = Infinity; }
+    }
     const bomb = {
       id: crypto.randomBytes(6).toString("hex"),
-      cell: [cx, cy], ownerId: p.id, range, special: isSuper,
-      fuseAt: this.time + BOMB_FUSE_S,
+      cell: [cx, cy], ownerId: p.id, range, special: kind === "super", kind,
+      fuseAt: this.time + fuse,
     };
     this.bombs.set(bomb.id, bomb);
     this.bombsByCell.set(ck, bomb);
     p.activeBombs.add(bomb.id);
     this.event("bomb_placed", {
       id: bomb.id, cell: bomb.cell, owner_id: p.id,
-      fuse_ms: Math.round(BOMB_FUSE_S * 1000), range, special: isSuper,
+      fuse_ms: kind === "remote" ? -1 : Math.round(fuse * 1000), range, special: kind === "super", kind,
     });
+  }
+
+  detonateRemote(userId) {
+    for (const b of this.bombs.values()) {
+      if (b.ownerId === userId && b.kind === "remote") {
+        b.fuseAt = Math.min(b.fuseAt, this.time + 0.05);
+      }
+    }
   }
 
   // ------------------------------------------------------------- helpers
@@ -276,11 +338,25 @@ class Match {
     const speed = (BASE_SPEED_TILES + p.speedBonus) * TILE;
     let ix = p.inputX, iy = p.inputY;
     if (Math.abs(ix) > Math.abs(iy)) { iy = 0; } else { ix = 0; }
+    const mag = Math.hypot(ix, iy);
+    if (mag > 0) { ix /= mag; iy /= mag; }
+    if (this.slide > 0) {
+      // Icy/slippery floor: velocity eases toward the wish velocity
+      // instead of snapping to it (glide + momentum on release).
+      const responsiveness = 2.0 + 9.0 * (1.0 - Math.min(0.85, this.slide));
+      const k = Math.min(1, dt * responsiveness);
+      p.vx = (p.vx || 0) + (ix * speed - (p.vx || 0)) * k;
+      p.vy = (p.vy || 0) + (iy * speed - (p.vy || 0)) * k;
+      const nx = p.x + p.vx * dt;
+      if (this._canStandAt(p, nx, p.y)) p.x = nx; else p.vx = 0;
+      const ny = p.y + p.vy * dt;
+      if (this._canStandAt(p, p.x, ny)) p.y = ny; else p.vy = 0;
+      return;
+    }
     if (ix === 0 && iy === 0) return;
-    const mag = Math.hypot(ix, iy) || 1;
-    const nx = p.x + (ix / mag) * speed * dt;
+    const nx = p.x + ix * speed * dt;
     if (this._canStandAt(p, nx, p.y)) p.x = nx;
-    const ny = p.y + (iy / mag) * speed * dt;
+    const ny = p.y + iy * speed * dt;
     if (this._canStandAt(p, p.x, ny)) p.y = ny;
   }
 
@@ -306,7 +382,34 @@ class Match {
     this.bombsByCell.delete(key(bomb.cell[0], bomb.cell[1]));
     const owner = this.players.get(bomb.ownerId);
     if (owner) owner.activeBombs.delete(bomb.id);
-    const cells = this._explosionCells(bomb.cell, bomb.range);
+    this._explodeAt(bomb.cell, bomb.range, bomb.ownerId);
+    if (bomb.kind === "chain") {
+      for (const end of this._armEndCells(bomb.cell, bomb.range)) {
+        this.pendingBooms.push({ at: this.time + 0.25, cell: end, range: 1, ownerId: bomb.ownerId });
+      }
+    }
+  }
+
+  _armEndCells(origin, range) {
+    const [ox, oy] = origin;
+    const ends = [];
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      let last = [ox, oy];
+      for (let step = 1; step <= range; step += 1) {
+        const cx = ox + dx * step, cy = oy + dy * step;
+        if (cx < 0 || cy < 0 || cx >= this.layout.cols || cy >= this.layout.rows) break;
+        const ck = key(cx, cy);
+        if (this.layout.solids.has(ck)) break;
+        last = [cx, cy];
+        if (this.layout.destructibles.has(ck)) break;
+      }
+      if (last[0] !== ox || last[1] !== oy) ends.push(last);
+    }
+    return ends;
+  }
+
+  _explodeAt(origin, range, ownerId) {
+    const cells = this._explosionCells(origin, range);
     const destroyed = [];
     for (const [cx, cy] of cells) {
       const ck = key(cx, cy);
@@ -315,22 +418,23 @@ class Match {
         destroyed.push([cx, cy]);
       }
     }
-    // Chain reactions.
+    // Chain reactions (sticky bombs are insulated from chain ignition).
     for (const [cx, cy] of cells) {
       const other = this.bombsByCell.get(key(cx, cy));
-      if (other && other.id !== bomb.id) {
+      if (other && other.kind !== "sticky") {
         other.fuseAt = Math.min(other.fuseAt, this.time + 0.12);
       }
     }
     this.flames.push({
       cells: new Set(cells.map(([x, y]) => key(x, y))),
-      expiresAt: this.time + FLAME_S, ownerId: bomb.ownerId,
+      expiresAt: this.time + FLAME_S, ownerId,
     });
     if (destroyed.length) this.event("block_destroyed", { cells: destroyed });
-    this.event("explosion", { cells, origin: bomb.cell, owner_id: bomb.ownerId });
+    this.event("explosion", { cells, origin, owner_id: ownerId });
     for (const [cx, cy] of destroyed) {
       if (this.rng() < POWERUP_DROP_CHANCE) this._spawnPowerup(cx, cy);
     }
+    return cells;
   }
 
   _spawnPowerup(cx, cy) {
@@ -351,6 +455,9 @@ class Match {
       case "speed_up": p.speedBonus = Math.min(1.8, p.speedBonus + 0.6); break;
       case "shield": p.shield = 1; break;
       case "super_bomb": p.super = 1; break;
+      case "sticky_bomb": p.bombType = "sticky"; break;
+      case "chain_bomb": p.bombType = "chain"; break;
+      case "remote_bomb": p.bombType = "remote"; break;
       default: break;
     }
   }
@@ -422,14 +529,33 @@ class Match {
       standings.sort((a, b) => (b.winner ? 1 : 0) - (a.winner ? 1 : 0) || a.place - b.place);
       standings.forEach((s, i) => { s.place = i + 1; });
     }
+    // ELO-style rating + XP (computed here, server-side only; the
+    // store applies deltas so clients can never forge numbers).
+    const n = standings.length;
+    const ratingOf = new Map([...this.players.values()].map((p) => [p.id, p.rating || 1000]));
+    const ratingSum = [...ratingOf.values()].reduce((a, b) => a + b, 0);
+    for (const s of standings) {
+      const R = ratingOf.get(s.id) || 1000;
+      const avgOthers = n > 1 ? (ratingSum - R) / (n - 1) : R;
+      const expected = 1 / (1 + Math.pow(10, (avgOthers - R) / 400));
+      let score;
+      if (!winnerId) score = 0.5;
+      else if (s.winner) score = 1;
+      else score = 0.5 * (1 - (s.place - 1) / Math.max(1, n - 1));
+      s.rating_delta = Math.round(32 * (score - expected));
+      s.rating = R;
+      s.rating_after = Math.max(100, R + s.rating_delta);
+      s.xp_gained = 10 + s.elims * 10 + (s.winner ? 50 : 0);
+    }
     const result = {
+      id: this.id,
       mode: this.mode, arena_id: this.arenaId, winner_id: winnerId,
       duration_s: Math.round(this.time),
       standings,
     };
     this.broadcast({ t: "match_end", result });
     if (this.onEnd) {
-      try { this.onEnd(result); } catch (e) { console.error("[match] onEnd failed", e); }
+      try { this.onEnd({ ...result, replay: this.replay }); } catch (e) { console.error("[match] onEnd failed", e); }
     }
   }
 
@@ -453,6 +579,14 @@ class Match {
     }
 
     // Bombs.
+    // Delayed chain secondaries.
+    for (let i = this.pendingBooms.length - 1; i >= 0; i -= 1) {
+      const pb = this.pendingBooms[i];
+      if (pb.at <= this.time) {
+        this.pendingBooms.splice(i, 1);
+        this._explodeAt(pb.cell, pb.range, pb.ownerId);
+      }
+    }
     for (const bomb of [...this.bombs.values()]) {
       if (bomb.fuseAt <= this.time) this._detonate(bomb);
     }
@@ -473,6 +607,21 @@ class Match {
       }
     }
 
+    // Timed hazards (vents/flares): telegraphed damage zones.
+    if (this.vents.length) {
+      for (const vs of this._ventStates()) {
+        if (vs.state !== 2) continue;
+        for (const p of this.players.values()) {
+          if (!p.alive || p.gone) continue;
+          const [pcx, pcy] = this._cellOf(p.x, p.y);
+          if (pcx === vs.x && pcy === vs.y) {
+            this._damage(p, null);
+            if (this.ended) return;
+          }
+        }
+      }
+    }
+
     // Respawns (Deathmatch).
     if (this.mode === "dm") {
       for (const p of this.players.values()) {
@@ -480,7 +629,7 @@ class Match {
           p.spawnIdx += 1;
           const spawn = this.layout.playerSpawns[p.spawnIdx % this.layout.playerSpawns.length];
           const c = cellCenter(spawn[0], spawn[1]);
-          p.x = c.x; p.y = c.y; p.alive = true; p.respawnAt = 0;
+          p.x = c.x; p.y = c.y; p.alive = true; p.respawnAt = 0; p.vx = 0; p.vy = 0;
           p.invulnUntil = this.time + INVULN_S;
           this.event("respawned", { id: p.id });
         }
@@ -522,7 +671,28 @@ class Match {
     if (this.tickCount % SNAPSHOT_EVERY === 0) this._sendSnapshot();
   }
 
+  _ventStates() {
+    // vent: period 5s (idle 3.4 / telegraph 0.8 / active 0.8)
+    // flare: period 6s (idle 4.6 / telegraph 0.6 / active 0.8)
+    // Mirrored exactly by the Godot client (GameConfig HAZARD_*).
+    return this.vents.map((v) => {
+      const period = v.kind === "flare" ? 6.0 : 5.0;
+      const ph = this.time % period;
+      let state = 0;
+      if (v.kind === "flare") { if (ph >= 5.2) state = 2; else if (ph >= 4.6) state = 1; }
+      else if (ph >= 4.2) state = 2; else if (ph >= 3.4) state = 1;
+      return { x: v.x, y: v.y, kind: v.kind, state };
+    });
+  }
+
   _sendSnapshot() {
+    if (this.replay && this.tickCount % 6 === 0 && this.replay.snaps.length < 4000) {
+      this.replay.snaps.push({
+        t: +this.time.toFixed(2),
+        p: [...this.players.values()].sort((a, b) => a.slot - b.slot)
+          .map((p) => [Math.round(p.x), Math.round(p.y), p.dirX, p.dirY, p.alive && !p.gone ? 1 : 0]),
+      });
+    }
     const players = [...this.players.values()].map((p) => ({
       id: p.id, x: Math.round(p.x), y: Math.round(p.y),
       dx: p.dirX, dy: p.dirY, alive: p.alive && !p.gone,
@@ -532,8 +702,8 @@ class Match {
       respawn_in: (!p.alive && p.respawnAt > 0) ? Math.max(0, Math.round(p.respawnAt - this.time)) : -1,
     }));
     const bombs = [...this.bombs.values()].map((b) => ({
-      id: b.id, cell: b.cell, fuse_left_ms: Math.max(0, Math.round((b.fuseAt - this.time) * 1000)),
-      range: b.range, special: b.special, owner_id: b.ownerId,
+      id: b.id, cell: b.cell, fuse_left_ms: b.kind === "remote" ? -1 : Math.max(0, Math.round((b.fuseAt - this.time) * 1000)),
+      range: b.range, special: b.special, owner_id: b.ownerId, kind: b.kind || "standard",
     }));
     const powerups = [...this.powerups.values()].map((pu) => ({
       id: pu.id, kind: pu.kind, cell: pu.cell,
@@ -541,7 +711,7 @@ class Match {
     const timeLeft = this.mode === "dm" ? Math.max(0, this.durationLimit - this.time) : -1;
     this.broadcast({
       t: "snapshot", tick: this.tickCount,
-      time_left: Math.round(timeLeft), players, bombs, powerups,
+      time_left: Math.round(timeLeft), players, bombs, powerups, vents: this._ventStates(),
     });
   }
 }

@@ -99,9 +99,9 @@
    "description": "Sun-baked dunes and rocky outcrops around a contested oasis cross. Long sightlines east-west.",
    "map": [
     "###############",
-    "#S....X.X....s#",
+    "#S..V.X.X....s#",
     "#.PP..XEX..PP.#",
-    "#..X...1...X..#",
+    "#.VX...1...X..#",
     "#X..P..X..P..X#",
     "#F....X2X....f#",
     "#..X..P.P..X..#",
@@ -129,7 +129,8 @@
     "#..X.....X..#",
     "#A.s..X.X.sB#",
     "#############"
-   ]
+   ],
+   "slide": 0.7
   },
   {
    "id": "lava_forge",
@@ -140,8 +141,8 @@
    "map": [
     "#############",
     "#S..X...X..s#",
-    "#.P.X.E.X.P.#",
-    "#..X..P..X..#",
+    "#.P!X.E.X!P.#",
+    "#.!X..P..X!.#",
     "#X..P...P..X#",
     "#F..2.P.3..f#",
     "#X..P...P..X#",
@@ -159,9 +160,9 @@
    "description": "Machine blocks and factory lanes. Crates stack dense near the centre \u2014 clear them or get trapped.",
    "map": [
     "###############",
-    "#S...XX.XX...s#",
-    "#.PP.X...X.PP.#",
-    "#..X...1...X..#",
+    "#S..VXX.XX...s#",
+    "#.PPVX...X.PP.#",
+    "#.VX...1..VX..#",
     "#X..PP...PP..X#",
     "#F...X.2.X...f#",
     "#X..PP.E.PP..X#",
