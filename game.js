@@ -5,12 +5,12 @@
 // only input intents), bomb placement validation, fuse timing,
 // explosion calculation from the server's arena state, damage,
 // deaths, power-up drops/pickups and match results. Clients render
-// what the server broadcasts (events + 15 Hz snapshots) and never
+// what the server broadcasts (events + 30 Hz snapshots) and never
 // decide outcomes. This is the anti-cheat boundary: a modified
 // client can lie about its input direction, but it cannot teleport,
 // exceed bomb capacity, fake a kill, or forge a match result.
 //
-// Fixed 30 Hz simulation tick, snapshots at 15 Hz. Movement uses the
+// Fixed 30 Hz simulation tick, snapshots every tick (30 Hz). Movement uses the
 // same grid rules as the Godot client (48px tiles, 14px half-extent
 // hitbox, destructibles/solids block, bombs block unless you are
 // already overlapping their cell — the walk-off-your-own-bomb rule).
@@ -18,7 +18,7 @@ const crypto = require("crypto");
 
 const TILE = 48;
 const TICK_S = 1 / 30;
-const SNAPSHOT_EVERY = 2;
+const SNAPSHOT_EVERY = 1;
 const BASE_SPEED_TILES = 3.4;
 const HALF_EXTENT = 14;
 const BOMB_FUSE_S = 2.0;
