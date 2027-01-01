@@ -8,7 +8,7 @@ const crypto = require("crypto");
 const { Match } = require("./game");
 
 const CHARACTER_IDS = ["rex", "jax", "kai", "omar", "layla", "nora"];
-const ARENA_IDS = ["classic_isle", "desert_oasis", "ice_gauntlet", "industrial_yard", "lava_forge", "dark_sanctum"];
+const ARENA_IDS = ["classic_isle", "desert_oasis", "ice_gauntlet", "industrial_yard", "lava_forge", "dark_sanctum", "space_void", "crystal_cave", "autumn_park", "beach_shore"];
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const MAX_PLAYERS = 4;
 const QUICK_GRACE_MS = Math.max(0, parseInt(process.env.QUICK_GRACE_MS || "12000", 10) || 12000);
