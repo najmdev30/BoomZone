@@ -17,7 +17,7 @@
 const crypto = require("crypto");
 
 const TILE = 48;
-const TICK_S = 1 / 30;
+const TICK_S = 1 / 45; // Brick 10: 45 Hz simulation + snapshots
 const SNAPSHOT_EVERY = 1;
 const BASE_SPEED_TILES = 3.4;
 const HALF_EXTENT = 14;

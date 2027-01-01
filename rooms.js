@@ -12,6 +12,7 @@ const ARENA_IDS = ["classic_isle", "desert_oasis", "ice_gauntlet", "industrial_y
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const MAX_PLAYERS = 4;
 const QUICK_GRACE_MS = Math.max(0, parseInt(process.env.QUICK_GRACE_MS || "12000", 10) || 12000);
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "boomzone-admin-change-me"; // Brick 10
 
 function genCode() {
   let code = "";
@@ -59,6 +60,7 @@ class Hub {
     }
     const watched = this.spectatorByUser.get(sess.userId);
     if (watched) { watched.removeSpectator(ws); this.spectatorByUser.delete(sess.userId); }
+    if (sess.admin_watch) { sess.admin_watch.removeSpectator(ws); this.spectatorByUser.delete(sess.admin_uid); sess.admin_watch = null; }
     const match = this.matchByUser.get(sess.userId);
     if (match) {
       match.setDisconnected(sess.userId);
@@ -146,6 +148,27 @@ class Hub {
     switch (msg.t) {
       case "ping":
         this.send(ws, { t: "pong" });
+        return;
+      case "admin_auth":
+        if (String(msg.token || "") === ADMIN_TOKEN) {
+          sess.admin = true;
+          this.send(ws, { t: "admin_ok" });
+        } else {
+          this.send(ws, { t: "admin_err", msg: "bad token" });
+        }
+        return;
+      case "admin_live":
+        if (!sess.admin) { this.send(ws, { t: "error", msg: "admin only" }); return; }
+        return this._adminLive(ws);
+      case "admin_watch":
+        if (!sess.admin) { this.send(ws, { t: "error", msg: "admin only" }); return; }
+        return this._adminWatch(ws, sess, msg);
+      case "admin_unwatch":
+        if (sess.admin && sess.admin_watch) {
+          sess.admin_watch.removeSpectator(ws);
+          this.spectatorByUser.delete(sess.admin_uid);
+          sess.admin_watch = null;
+        }
         return;
       case "register":
         return this._handleAuth(ws, msg, "register");
@@ -440,6 +463,35 @@ class Hub {
       t: "player_profile",
       profile: { ...prof, presence, is_friend: isFriend, blocked, watchable },
     });
+  }
+
+  // Brick 10: admin live-channel (token-authenticated spectating).
+  _adminLive(ws) {
+    const out = this._liveMatches().map((m) => ({
+      match_id: m.id, mode: m.mode, arena_id: m.arenaId,
+      started_at: new Date(Date.now() - m.time * 1000).toISOString(),
+      duration_s: Math.round(m.time),
+      viewers: m.spectatorCount(),
+      players: [...m.players.values()].sort((a, b) => a.slot - b.slot).map((p) => ({
+        id: p.id, name: p.name, character: p.character, country: p.country, score: p.score,
+      })),
+    }));
+    this.send(ws, { t: "admin_live", matches: out });
+  }
+
+  _adminWatch(ws, sess, msg) {
+    const match = this._findLiveMatch(String(msg.match_id || ""));
+    if (!match) return this.send(ws, { t: "error", msg: "That match is no longer live." });
+    if (sess.admin_watch) {
+      sess.admin_watch.removeSpectator(ws);
+      this.spectatorByUser.delete(sess.admin_uid);
+    }
+    if (!sess.admin_uid) sess.admin_uid = "admin-" + crypto.randomBytes(6).toString("hex");
+    sess.admin_watch = match;
+    match.addSpectator(ws, sess.admin_uid);
+    this.spectatorByUser.set(sess.admin_uid, match);
+    this.send(ws, this._matchStartPayload(match, sess.admin_uid, true));
+    match._sendSnapshot();
   }
 
   async _liveMatchesHandler(ws, sess) {
