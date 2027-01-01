@@ -8,6 +8,11 @@ const crypto = require("crypto");
 const { Match } = require("./game");
 
 const CHARACTER_IDS = ["rex", "omar", "karim", "zayn", "layla", "mimi"]; // Brick 10.2: match the game roster
+// Brick 11: system bot personas for the "vs System" team mode.
+const BOT_DEFS = [
+  { name: "\u0646\u0638\u0627\u0645 \u0623\u0644\u0641\u0627", character: "karim" },
+  { name: "\u0646\u0638\u0627\u0645 \u0628\u064a\u062a\u0627", character: "zayn" },
+];
 const ARENA_IDS = ["classic_isle", "desert_oasis", "ice_gauntlet", "industrial_yard", "lava_forge", "dark_sanctum", "space_void", "crystal_cave", "autumn_park", "beach_shore"];
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const MAX_PLAYERS = 4;
@@ -989,6 +994,15 @@ class Hub {
         return;
       }
     }
+    // Brick 11: vs-System queue starts immediately (you + system bots).
+    if (config && parseInt(config.vs_bots || "0", 10) > 0) {
+      this._leaveRoomInternal(sess, false);
+      const room = this._newRoom(mode, sess.userId, config);
+      room.players = [{ userId: sess.userId, name: sess.name }];
+      this.roomByUser.set(sess.userId, room);
+      this._beginMatch(room);
+      return;
+    }
     this._leaveRoomInternal(sess, false);
     const q = this.queues[mode];
     if (!q.includes(ws)) q.push(ws);
@@ -1092,7 +1106,8 @@ class Hub {
   _hostStart(sess) {
     const room = this.roomByUser.get(sess.userId);
     if (!room || room.hostId !== sess.userId) return;
-    if (room.players.length < 2) {
+    const needPlayers = (room.config && parseInt(room.config.vs_bots || "0", 10) > 0) ? 1 : 2;
+    if (room.players.length < needPlayers) {
       this.sendToUser(sess.userId, { t: "error", msg: "Need at least 2 players to start." });
       return;
     }
@@ -1104,7 +1119,8 @@ class Hub {
   }
 
   async _beginMatchAsync(room) {
-    if (room.state === "playing" || room.players.length < 2) return;
+    const wantBots = Math.max(0, Math.min(2, parseInt((room.config || {}).vs_bots || "0", 10) || 0));
+    if (room.state === "playing" || room.players.length < (wantBots > 0 ? 1 : 2)) return;
     room.state = "playing";
     if (room.timer) { clearTimeout(room.timer); room.timer = null; }
     const def = this.arenas.get(room.arenaId) || this.arenas.get(ARENA_IDS[0]);
@@ -1122,7 +1138,19 @@ class Hub {
           rating = (u.stats && u.stats.rating) || 1000;
         }
       } catch (_e) { /* fall back to defaults */ }
-      players.push({ userId: p.userId, name: p.name, conn, character, country, rating });
+      players.push({ userId: p.userId, name: p.name, conn, character, country, rating, team: 0 });
+    }
+    if (wantBots > 0) {
+      room.config = room.config || {};
+      room.config.teams = 1;
+      for (let i = 0; i < wantBots; i++) {
+        const bdef = BOT_DEFS[i % BOT_DEFS.length];
+        players.push({
+          userId: "bot-" + crypto.randomBytes(4).toString("hex"),
+          name: bdef.name, conn: null, character: bdef.character,
+          country: "", rating: 1000, bot: true, team: 1,
+        });
+      }
     }
     if (players.length < 2) { room.state = "lobby"; return; }
     const match = new Match({
@@ -1132,6 +1160,7 @@ class Hub {
     });
     room.match = match;
     for (const p of players) {
+      if (p.bot) continue;
       this.matchByUser.set(p.userId, match);
       this.roomByUser.delete(p.userId);
       this.send(p.conn, this._matchStartPayload(match, p.userId));
@@ -1170,15 +1199,18 @@ class Hub {
   }
 
   async _persistResult(room, result) {
-    const participants = result.standings.map((s) => ({
+    const humanStandings = result.standings.filter((s) => !String(s.id).startsWith("bot-"));
+    const participants = humanStandings.map((s) => ({
       player_id: s.id, elims: s.elims, deaths: s.deaths,
       place: s.place, points_gained: s.points_gained,
       rating_delta: s.rating_delta || 0, xp_gained: s.xp_gained || 0,
     }));
+    const winRow = result.standings.find((s) => s.winner);
+    const recWinner = winRow && !String(winRow.id).startsWith("bot-") ? winRow.id : null;
     const record = {
       id: result.id || crypto.randomBytes(8).toString("hex"),
       replay: result.replay || null,
-      mode: result.mode, arena_id: result.arena_id, winner_id: result.winner_id,
+      mode: result.mode, arena_id: result.arena_id, winner_id: recWinner,
       duration_s: result.duration_s, config: room.config,
       started_at: new Date(Date.now() - result.duration_s * 1000).toISOString(),
       ended_at: new Date().toISOString(),
@@ -1190,7 +1222,7 @@ class Hub {
     }
     const tmid = room && room.config && room.config.tournament_match_id;
     if (tmid) {
-      try { await this._tRecordMatch(tmid, result.winner_id, result.id); }
+      try { await this._tRecordMatch(tmid, recWinner, result.id); }
       catch (e) { console.error("[tournament] record failed:", e.message); }
     }
     if (room && room.match) {

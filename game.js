@@ -130,6 +130,8 @@ class Match {
       ? clampInt(this.config.duration_s, 30, 600, 120)
       : 900;
     this.elimTarget = this.mode === "dm" ? clampInt(this.config.elim_target, 1, 25, 5) : Infinity;
+    // Brick 11: team scoring (humans vs system bots).
+    this.teams = !!this.config.teams;
 
     players.forEach((p, i) => {
       const spawn = this.layout.playerSpawns[i % this.layout.playerSpawns.length];
@@ -142,6 +144,8 @@ class Match {
         alive: true, score: 0, deaths: 0,
         capacityBonus: 0, rangeBonus: 0, speedBonus: 0, shield: 0, super: 0, bombType: "standard", vx: 0, vy: 0,
         activeBombs: new Set(), spawnIdx: i, respawnAt: 0, invulnUntil: 0,
+        team: p.team === 1 ? 1 : 0, bot: !!p.bot,
+        botTimer: 0, botTarget: null, botFleeDir: null, botFleeUntil: 0, botBombCd: 0,
       });
     });
     this.spectators = new Map(); // conn -> userId (Prompt 08)
@@ -221,6 +225,7 @@ class Match {
     return [...this.players.values()].sort((a, b) => a.slot - b.slot).map((p) => ({
       id: p.id, name: p.name, slot: p.slot, color: p.color,
       character: p.character, country: p.country, rating: p.rating,
+      team: p.team || 0, bot: !!p.bot,
     }));
   }
 
@@ -484,6 +489,18 @@ class Match {
 
   _afterDeath(_victim, killer) {
     if (this.mode === "dm") {
+      if (this.teams && killer) {
+        let teamScore = 0;
+        for (const q of this.players.values()) if (q.team === killer.team) teamScore += q.score;
+        if (teamScore >= this.elimTarget) {
+          let best = null;
+          for (const q of this.players.values()) {
+            if (q.team === killer.team && (!best || q.score > best.score)) best = q;
+          }
+          this._end(best ? best.id : killer.id);
+          return;
+        }
+      }
       if (killer && killer.score >= this.elimTarget) { this._end(killer.id); return; }
       // A forfeit/disconnect-grace expiry can leave only one player
       // in the room — end the match instead of idling forever.
@@ -553,9 +570,104 @@ class Match {
       duration_s: Math.round(this.time),
       standings,
     };
+    if (this.teams && winnerId && this.players.get(winnerId)) {
+      result.team_winner = this.players.get(winnerId).team || 0;
+    }
     this.broadcast({ t: "match_end", result });
     if (this.onEnd) {
       try { this.onEnd({ ...result, replay: this.replay }); } catch (e) { console.error("[match] onEnd failed", e); }
+    }
+  }
+
+
+  // Brick 11: system bot AI. Bots are ordinary player states without
+  // a connection; every tick they just feed setInput/placeBomb like
+  // a client would, so all physics/rules stay server-authoritative.
+  _botThink(p) {
+    const now = this.time;
+    p.botTimer -= TICK_S;
+    p.botBombCd -= TICK_S;
+    const blocked = (x, y) => x < 0 || y < 0 || x >= this.layout.cols || y >= this.layout.rows
+      || this.layout.solids.has(key(x, y)) || this.layout.destructibles.has(key(x, y));
+    const [pcx, pcy] = this._cellOf(p.x, p.y);
+    if (p.botFleeUntil > now && p.botFleeDir) {
+      this.setInput(p.id, p.botFleeDir[0], p.botFleeDir[1]);
+      return;
+    }
+    if (p.botTimer > 0) return;
+    p.botTimer = 0.14 + this.rng() * 0.12;
+    // Retarget when idle/at target or target became blocked.
+    if (!p.botTarget || blocked(p.botTarget[0], p.botTarget[1])
+        || (pcx === p.botTarget[0] && pcy === p.botTarget[1])) {
+      let target = null;
+      let bestD = 1e9;
+      for (const q of this.players.values()) {
+        if (q.id === p.id || !q.alive || q.gone) continue;
+        if (this.teams && q.team === p.team) continue;
+        const [qx, qy] = this._cellOf(q.x, q.y);
+        const d = Math.abs(qx - pcx) + Math.abs(qy - pcy);
+        if (d < bestD) { bestD = d; target = [qx, qy]; }
+      }
+      if (!target) target = [pcx, pcy];
+      if (this.rng() < 0.3) {
+        const opts = [];
+        for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+          if (!blocked(pcx + ox, pcy + oy)) opts.push([pcx + ox, pcy + oy]);
+        }
+        if (opts.length) target = opts[Math.floor(this.rng() * opts.length)];
+      }
+      p.botTarget = target;
+    }
+    const tx = p.botTarget[0], ty = p.botTarget[1];
+    const dx = tx - pcx, dy = ty - pcy;
+    const dirs = [];
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      if (dx !== 0) dirs.push([Math.sign(dx), 0]);
+      if (dy !== 0) dirs.push([0, Math.sign(dy)]);
+    } else {
+      if (dy !== 0) dirs.push([0, Math.sign(dy)]);
+      if (dx !== 0) dirs.push([Math.sign(dx), 0]);
+    }
+    let ix = 0, iy = 0;
+    for (const [vx, vy] of dirs) {
+      if (!blocked(pcx + vx, pcy + vy)) { ix = vx; iy = vy; break; }
+    }
+    if (!ix && !iy) {
+      const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([vx, vy]) => !blocked(pcx + vx, pcy + vy));
+      if (opts.length) { const o = opts[Math.floor(this.rng() * opts.length)]; ix = o[0]; iy = o[1]; }
+    }
+    this.setInput(p.id, ix, iy);
+    if (p.botBombCd > 0) return;
+    const range = 2 + p.rangeBonus;
+    let wantBomb = false;
+    for (const q of this.players.values()) {
+      if (q.id === p.id || !q.alive || q.gone) continue;
+      if (this.teams && q.team === p.team) continue;
+      const [qx, qy] = this._cellOf(q.x, q.y);
+      if (qx === pcx && Math.abs(qy - pcy) <= range) {
+        let clear = true;
+        for (let yy = Math.min(pcy, qy) + 1; yy < Math.max(pcy, qy); yy++) if (blocked(pcx, yy)) { clear = false; break; }
+        if (clear) { wantBomb = true; break; }
+      }
+      if (qy === pcy && Math.abs(qx - pcx) <= range) {
+        let clear = true;
+        for (let xx = Math.min(pcx, qx) + 1; xx < Math.max(pcx, qx); xx++) if (blocked(xx, pcy)) { clear = false; break; }
+        if (clear) { wantBomb = true; break; }
+      }
+    }
+    if (!wantBomb) {
+      for (const [vx, vy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (this.layout.destructibles.has(key(pcx + vx, pcy + vy))) { wantBomb = true; break; }
+      }
+    }
+    if (wantBomb && !this.bombsByCell.has(key(pcx, pcy))) {
+      const esc = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([vx, vy]) => !blocked(pcx + vx, pcy + vy));
+      if (esc) {
+        this.placeBomb(p.id);
+        p.botBombCd = 1.2;
+        p.botFleeDir = esc;
+        p.botFleeUntil = now + 0.8;
+      }
     }
   }
 
@@ -575,7 +687,9 @@ class Match {
     if (this.ended) return;
 
     for (const p of this.players.values()) {
-      if (p.alive && !p.gone) this._movePlayer(p, TICK_S);
+      if (!p.alive || p.gone) continue;
+      if (p.bot) this._botThink(p);
+      this._movePlayer(p, TICK_S);
     }
 
     // Bombs.

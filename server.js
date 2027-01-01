@@ -164,6 +164,11 @@ async function main() {
   const wss = new WebSocket.Server({ server: httpServer, maxPayload: 32768 });
   const authAttempts = new Map(); // ws -> [timestamps]
   const msgCounts = new Map(); // ws -> {windowStart, count}
+  // Brick 11: serialize message handling per socket. Auth handlers
+  // are async (DB lookup), so a fast follow-up message (e.g. resume
+  // right after auth_token) could otherwise be processed BEFORE the
+  // session userId is set and get wrongly rejected.
+  const msgChains = new Map(); // ws -> Promise
 
   wss.on("connection", (ws) => {
     hub.onConnect(ws);
@@ -194,17 +199,23 @@ async function main() {
         attempts.push(now);
         authAttempts.set(ws, attempts);
       }
-      try {
-        await hub.handle(ws, msg);
-      } catch (e) {
-        console.error("[ws] handler error:", e.message);
-        hub.send(ws, { t: "error", msg: "Server error processing message." });
-      }
+      const prev = msgChains.get(ws) || Promise.resolve();
+      const next = prev.then(async () => {
+        try {
+          await hub.handle(ws, msg);
+        } catch (e) {
+          console.error("[ws] handler error:", e.message);
+          hub.send(ws, { t: "error", msg: "Server error processing message." });
+        }
+      });
+      msgChains.set(ws, next.catch(() => {}));
+      await next.catch(() => {});
     });
 
     ws.on("close", () => {
       authAttempts.delete(ws);
       msgCounts.delete(ws);
+      msgChains.delete(ws);
       hub.onDisconnect(ws);
     });
     ws.on("error", () => { /* close handler cleans up */ });
