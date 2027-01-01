@@ -7,7 +7,7 @@
 const crypto = require("crypto");
 const { Match } = require("./game");
 
-const CHARACTER_IDS = ["rex", "jax", "kai", "omar", "layla", "nora"];
+const CHARACTER_IDS = ["rex", "omar", "karim", "zayn", "layla", "mimi"]; // Brick 10.2: match the game roster
 const ARENA_IDS = ["classic_isle", "desert_oasis", "ice_gauntlet", "industrial_yard", "lava_forge", "dark_sanctum", "space_void", "crystal_cave", "autumn_park", "beach_shore"];
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const MAX_PLAYERS = 4;
@@ -41,6 +41,7 @@ class Hub {
     this.invites = new Map();        // inviteId -> pending room invite (Prompt 09)
     this.notifications = new Map();  // userId -> [{id,type,data,at,read}] (session-scoped)
     this.spectatorByUser = new Map();// userId -> Match being watched (Prompt 08)
+    this.kickedFrom = new Map();     // Brick 10.3: userId -> matchId an admin kicked them from
     this.admins = new Set((process.env.BOOMZONE_ADMINS || "")
       .split(",").map((x) => x.trim().toLowerCase()).filter(Boolean));
   }
@@ -170,6 +171,12 @@ class Hub {
           sess.admin_watch = null;
         }
         return;
+      case "admin_kick":
+        if (!sess.admin) { this.send(ws, { t: "error", msg: "admin only" }); return; }
+        return this._adminKick(ws, sess, msg);
+      case "admin_end_match":
+        if (!sess.admin) { this.send(ws, { t: "error", msg: "admin only" }); return; }
+        return this._adminEndMatch(ws, sess, msg);
       case "register":
         return this._handleAuth(ws, msg, "register");
       case "login":
@@ -492,6 +499,33 @@ class Hub {
     this.spectatorByUser.set(sess.admin_uid, match);
     this.send(ws, this._matchStartPayload(match, sess.admin_uid, true));
     match._sendSnapshot();
+  }
+
+  // Brick 10.3: real admin match controls. Kick forfeits the player
+  // inside the match (same path as a disconnect grace expiry), tells
+  // their client, and closes the socket; a resume into the SAME
+  // match is refused while it is still live.
+  _adminKick(ws, sess, msg) {
+    const match = sess.admin_watch || this._findLiveMatch(String(msg.match_id || ""));
+    const uid = String(msg.user_id || "");
+    if (!match || match.ended || !match.players.has(uid)) {
+      return this.send(ws, { t: "error", msg: "Player is not in the watched match." });
+    }
+    const p = match.players.get(uid);
+    if (!p || p.gone) return this.send(ws, { t: "error", msg: "Player is already out." });
+    this.kickedFrom.set(uid, match.id);
+    match.forfeit(uid);
+    this.sendToUser(uid, { t: "kicked", msg: "You were kicked from the match by an admin." });
+    const conn = this._connForUser(uid);
+    if (conn && conn !== ws) { try { conn.close(); } catch (_e) { /* ignore */ } }
+    this.send(ws, { t: "admin_action", action: "kick", user_id: uid, ok: true });
+  }
+
+  _adminEndMatch(ws, sess, msg) {
+    const match = sess.admin_watch || this._findLiveMatch(String(msg.match_id || ""));
+    if (!match || match.ended) return this.send(ws, { t: "error", msg: "That match is not live." });
+    match._end(null); // draw end; standings ranked by current score
+    this.send(ws, { t: "admin_action", action: "end_match", ok: true });
   }
 
   async _liveMatchesHandler(ws, sess) {
@@ -933,6 +967,10 @@ class Hub {
       this.send(ws, { t: "error", msg: "No match to resume." });
       return;
     }
+    if (this.kickedFrom.get(sess.userId) === match.id) {
+      this.send(ws, { t: "error", msg: "You were kicked from this match by an admin." });
+      return;
+    }
     match.attachConn(sess.userId, ws);
     this.send(ws, this._matchStartPayload(match, sess.userId));
     match._sendSnapshot();
@@ -1162,6 +1200,9 @@ class Hub {
       }
     }
     for (const s of result.standings) this.matchByUser.delete(s.id);
+    for (const [uid, mid] of [...this.kickedFrom.entries()]) {
+      if (mid === result.id) this.kickedFrom.delete(uid);
+    }
     if (room) {
       this.rooms.delete(room.code);
       room.state = "ended";

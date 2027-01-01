@@ -119,7 +119,7 @@ function createDeviceStore(filePath) {
         first_seen: ts, last_seen: ts, last_day: "",
         opens: 0, matches: 0, logins: 0,
         total_usage_s: 0, last_session_s: 0, net_ok: true,
-        status: "active", _sess: 0, _geo_ip: "",
+        status: "active", _sess: 0, _geo_ip: "", sessions: [], _sid: "",
       };
       data.devices[id] = dev;
       dayRec(today).new_devices += 1;
@@ -132,14 +132,57 @@ function createDeviceStore(filePath) {
     if (typeof body.os_version === "string" && body.os_version) dev.os_version = body.os_version.slice(0, 40);
     if (typeof body.phone === "string" && PHONE_RE.test(body.phone.trim())) dev.phone = body.phone.trim();
     dev.net_ok = body.net_ok !== false;
+    // Brick 10.3: ONE record per physical device holds EVERY open /
+    // login session that ever ran on it (game and admin apps share
+    // the device_id, so their sessions land in the same record).
+    // A client "open" carries a per-launch session_id; later pings
+    // (heartbeat/match/login) extend that entry's duration. Logins
+    // are recorded as their own entries. History is capped at 100
+    // entries so devices.json stays small.
+    if (!Array.isArray(dev.sessions)) dev.sessions = [];
+    const sessId = (typeof body.session_id === "string" && /^[A-Za-z0-9-]{4,48}$/.test(body.session_id)) ? body.session_id : "";
+    const appTag = body.app === "admin" ? "admin" : "game";
+    const pushSession = (kind) => {
+      const entry = {
+        sid: sessId, app: appTag, kind,
+        started_at: ts, last_at: ts,
+        duration_s: 0, username: dev.username || "",
+      };
+      dev.sessions.push(entry);
+      while (dev.sessions.length > 100) dev.sessions.shift();
+      return entry;
+    };
+    const currentOpen = () => {
+      for (let i = dev.sessions.length - 1; i >= 0; i--) {
+        if (dev.sessions[i].kind === "open") return dev.sessions[i];
+      }
+      return null;
+    };
+    if (body.event === "open") {
+      if (!sessId || dev._sid !== sessId) pushSession("open");
+      dev._sid = sessId;
+    } else if (body.event === "login") {
+      pushSession("login");
+    }
     // Session usage: client reports seconds since launch; a new
     // "open" resets the baseline, later pings add the delta.
     if (typeof body.session_s === "number" && body.session_s >= 0) {
       const s = Math.floor(body.session_s);
+      let delta = 0;
       if (body.event === "open") dev._sess = s;
-      else if (s > (dev._sess || 0)) dev.total_usage_s = (dev.total_usage_s || 0) + (s - dev._sess);
+      else if (s > (dev._sess || 0)) {
+        delta = s - dev._sess;
+        dev.total_usage_s = (dev.total_usage_s || 0) + delta;
+      }
       dev._sess = s;
       dev.last_session_s = s;
+      const cur = currentOpen();
+      if (cur) {
+        cur.last_at = ts;
+        if (delta > 0) cur.duration_s = (cur.duration_s || 0) + delta;
+        if (body.event === "login") cur.duration_s = Math.max(cur.duration_s || 0, s);
+        if (dev.username) cur.username = dev.username;
+      }
     }
     if (ip) {
       dev.ip = ip;
@@ -170,6 +213,8 @@ function createDeviceStore(filePath) {
         const pub = Object.assign({}, d);
         delete pub._sess;
         delete pub._geo_ip;
+        delete pub._sid;
+        if (!Array.isArray(pub.sessions)) pub.sessions = [];
         pub.online = (now - new Date(d.last_seen).getTime()) < 90000;
         return pub;
       });
