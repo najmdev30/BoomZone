@@ -172,6 +172,9 @@ async function main() {
 
   wss.on("connection", (ws) => {
     hub.onConnect(ws);
+    // Brick 12: disable Nagle so snapshots/voice flush immediately
+    // instead of waiting for delayed-ACK windows (felt as chop).
+    try { if (ws._socket) ws._socket.setNoDelay(true); } catch (_e) { /* ignore */ }
     ws.isAlive = true;
     ws.on("pong", () => { ws.isAlive = true; });
     hub.send(ws, { t: "welcome", version: "1.0", modes: ["dm", "lms"] });
