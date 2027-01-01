@@ -100,6 +100,28 @@ class Hub {
     }
   }
 
+  // Brick 5: relay one binary voice packet to the other members
+  // of the sender's match (players + spectators). Players only —
+  // spectators never transmit. Relay only: nothing is stored.
+  relayVoice(ws, buf) {
+    if (!buf || buf.length === 0 || buf.length > 8192) return;
+    const sess = this.conns.get(ws);
+    if (!sess || !sess.userId) return;
+    const match = this.matchByUser.get(sess.userId);
+    if (!match || match.ended) return;
+    if (!match.players.has(sess.userId)) return;
+    for (const p of match.players.values()) {
+      if (p.id !== sess.userId && p.conn && p.conn.readyState === 1) {
+        try { p.conn.send(buf); } catch (_e) { /* ignore */ }
+      }
+    }
+    for (const conn of match.spectators.keys()) {
+      if (conn && conn.readyState === 1) {
+        try { conn.send(buf); } catch (_e) { /* ignore */ }
+      }
+    }
+  }
+
   _broadcastRoom(room) {
     const payload = { t: "room", room: this._roomState(room) };
     for (const p of room.players) this.sendToUser(p.userId, payload);

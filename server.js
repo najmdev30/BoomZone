@@ -116,7 +116,7 @@ async function main() {
   });
 
   // ---- WebSocket -----------------------------------------------------
-  const wss = new WebSocket.Server({ server: httpServer });
+  const wss = new WebSocket.Server({ server: httpServer, maxPayload: 32768 });
   const authAttempts = new Map(); // ws -> [timestamps]
   const msgCounts = new Map(); // ws -> {windowStart, count}
 
@@ -126,7 +126,7 @@ async function main() {
     ws.on("pong", () => { ws.isAlive = true; });
     hub.send(ws, { t: "welcome", version: "1.0", modes: ["dm", "lms"] });
 
-    ws.on("message", async (raw) => {
+    ws.on("message", async (raw, isBinary) => {
       // Simple per-connection rate limiting (abuse/scrape brake).
       const now = Date.now();
       const mc = msgCounts.get(ws) || { windowStart: now, count: 0 };
@@ -134,6 +134,8 @@ async function main() {
       mc.count += 1;
       msgCounts.set(ws, mc);
       if (mc.count > 120) return; // drop excess silently
+      // Brick 5: binary frames are voice packets — relay only.
+      if (isBinary) { hub.relayVoice(ws, raw); return; }
 
       let msg;
       try { msg = JSON.parse(raw.toString()); } catch (_e) { return; }
