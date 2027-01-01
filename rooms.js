@@ -1042,10 +1042,14 @@ class Hub {
   }
 
   _connForUser(userId) {
+    // Newest session wins: if the same account somehow has two
+    // sockets (re-login before the old close lands), match traffic
+    // must go to the current one, not a dying/zombie connection.
+    let found = null;
     for (const [ws, sess] of this.conns.entries()) {
-      if (sess.userId === userId) return ws;
+      if (sess.userId === userId) found = ws;
     }
-    return null;
+    return found;
   }
 
   _routeToMatch(userId, fn) {
