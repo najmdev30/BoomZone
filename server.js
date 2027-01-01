@@ -21,6 +21,7 @@ const WebSocket = require("ws");
 const { createStore } = require("./store");
 const { Hub } = require("./rooms");
 const authCrypto = require("./auth");
+const { createDeviceStore } = require("./device_store");
 
 const PORT = parseInt(process.env.PORT || "8080", 10);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -87,6 +88,20 @@ async function main() {
 
   // ---- HTTP ----------------------------------------------------------
   const startedAt = Date.now();
+  // ---- Brick 7: device registry / admin API ----------------------
+  const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "boomzone-admin-change-me";
+  const deviceStore = createDeviceStore();
+  function jsonRes(res, code, obj) {
+    res.writeHead(code, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(obj));
+  }
+  function readJsonBody(req) {
+    return new Promise((resolve) => {
+      let data = "";
+      req.on("data", (c) => { data += c; if (data.length > 65536) req.destroy(); });
+      req.on("end", () => { try { resolve(JSON.parse(data || "{}")); } catch (_e) { resolve({}); } });
+    });
+  }
   const httpServer = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://localhost");
@@ -105,6 +120,36 @@ async function main() {
         const { rows, total } = await store.leaderboard(limit, offset);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ rows, total }));
+        return;
+      }
+      // ---- Brick 7: device ping + admin REST -------------------------
+      if (req.method === "POST" && url.pathname === "/api/device/ping") {
+        const body = await readJsonBody(req);
+        const fwd = (req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+        const clientIp = (fwd || (req.socket && req.socket.remoteAddress) || "").replace(/^::ffff:/, "");
+        const dev = deviceStore.ping(body, clientIp);
+        if (!dev) { jsonRes(res, 400, { error: "bad device" }); return; }
+        jsonRes(res, 200, { status: dev.status, support_email: deviceStore.getSupportEmail() });
+        return;
+      }
+      if (url.pathname.startsWith("/api/admin/")) {
+        if (req.headers["x-admin-token"] !== ADMIN_TOKEN) { jsonRes(res, 401, { error: "unauthorized" }); return; }
+        if (req.method === "GET" && url.pathname === "/api/admin/devices") { jsonRes(res, 200, { devices: deviceStore.listDevices() }); return; }
+        if (req.method === "GET" && url.pathname === "/api/admin/stats") { jsonRes(res, 200, deviceStore.getStats()); return; }
+        if (req.method === "GET" && url.pathname === "/api/admin/settings") { jsonRes(res, 200, { support_email: deviceStore.getSupportEmail() }); return; }
+        if (req.method === "POST" && url.pathname === "/api/admin/settings") {
+          const b = await readJsonBody(req);
+          const ok = deviceStore.setSupportEmail(b.support_email);
+          jsonRes(res, ok ? 200 : 400, ok ? { support_email: deviceStore.getSupportEmail() } : { error: "bad email" });
+          return;
+        }
+        if (req.method === "POST" && url.pathname === "/api/admin/device/status") {
+          const b = await readJsonBody(req);
+          const ok = deviceStore.setStatus(b.device_id, b.status);
+          jsonRes(res, ok ? 200 : 404, ok ? { ok: true } : { error: "not found" });
+          return;
+        }
+        jsonRes(res, 404, { error: "unknown admin route" });
         return;
       }
       res.writeHead(404, { "Content-Type": "text/plain" });
